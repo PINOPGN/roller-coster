@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<title>Coaster POV - Evita gli ostacoli</title>
+<style>
+  html, body { margin:0; padding:0; overflow:hidden; background:#000; font-family: 'Segoe UI', Arial, sans-serif; }
+  #canvas-container { width:100vw; height:100vh; display:block; }
+  #hud {
+    position:fixed; top:16px; left:16px; color:#fff; z-index:10;
+    text-shadow: 0 2px 6px rgba(0,0,0,0.8);
+    pointer-events:none;
+  }
+  #hud .score { font-size:28px; font-weight:700; letter-spacing:1px; }
+  #hud .sub { font-size:13px; opacity:0.75; margin-top:4px; }
+  #hud .speed { font-size:13px; opacity:0.75; margin-top:2px; }
+  #crosshair {
+    position:fixed; top:50%; left:50%; width:10px; height:10px;
+    margin:-5px 0 0 -5px; border:2px solid rgba(255,255,255,0.5);
+    border-radius:50%; z-index:10; pointer-events:none;
+  }
+  #overlay {
+    position:fixed; inset:0; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; z-index:20;
+    background:radial-gradient(circle at center, rgba(20,0,30,0.85), rgba(0,0,0,0.95));
+    color:#fff; text-align:center; transition:opacity .3s ease;
+  }
+  #overlay h1 { font-size:42px; margin:0 0 8px; letter-spacing:2px; }
+  #overlay.win h1 { color:#4dff88; }
+  #overlay.lose h1 { color:#ff4d5e; }
+  #overlay p { font-size:16px; opacity:0.8; margin:4px 0 24px; max-width:420px; }
+  #overlay button {
+    padding:14px 36px; font-size:16px; font-weight:600; letter-spacing:1px;
+    background:linear-gradient(135deg,#ff6a3d,#ff3d77); color:#fff; border:none;
+    border-radius:30px; cursor:pointer; box-shadow:0 6px 20px rgba(255,60,100,0.4);
+  }
+  #overlay button:hover { filter:brightness(1.1); }
+  #startScreen ul { text-align:left; font-size:14px; opacity:0.85; line-height:1.7; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+
+<div id="canvas-container"></div>
+<div id="crosshair"></div>
+<div id="hud">
+  <div class="score">Punteggio: <span id="scoreVal">0</span></div>
+  <div class="speed">Velocità: <span id="speedVal">0</span></div>
+  <div class="sub">Frecce ⬅➡⬆⬇ o movimento del mouse per schivare</div>
+</div>
+
+<div id="overlay" class="startScreen">
+  <h1>🎢 COASTER POV</h1>
+  <p>Sei sui binari di un'ottovolante impazzita. Usa le frecce della tastiera o muovi il mouse per spostarti lateralmente e in verticale ed evitare gli ostacoli lungo il percorso.</p>
+  <button id="startBtn">Inizia la corsa</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+  "use strict";
+
+  // ---------- SETUP BASE ----------
+  const container = document.getElementById('canvas-container');
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0a0a1f);
+  scene.fog = new THREE.FogExp2(0x0a0a1f, 0.012);
+
+  const camera = new THREE.PerspectiveCamera(80, window.innerWidth/window.innerHeight, 0.1, 1000);
+  const renderer = new THREE.WebGLRenderer({ antialias:true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  container.appendChild(renderer.domElement);
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth/window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // Luci
+  scene.add(new THREE.AmbientLight(0x445577, 0.9));
+  const dirLight = new THREE.DirectionalLight(0xffd9b3, 0.8);
+  dirLight.position.set(20, 40, 10);
+  scene.add(dirLight);
+  const pointLight = new THREE.PointLight(0xff5566, 1.2, 60);
+  scene.add(pointLight);
+
+  // Terreno stilizzato
+  const groundGeo = new THREE.PlaneGeometry(2000, 2000, 1, 1);
+  const groundMat = new THREE.MeshStandardMaterial({ color:0x131327, roughness:1 });
+  const ground = new THREE.Mesh(groundGeo, groundMat);
+  ground.rotation.x = -Math.PI/2;
+  ground.position.y = -30;
+  scene.add(ground);
+
+  // Stelle di sfondo
+  const starGeo = new THREE.BufferGeometry();
+  const starCount = 1500;
+  const starPos = new Float32Array(starCount*3);
+  for (let i=0;i<starCount;i++){
+    starPos[i*3]   = (Math.random()-0.5)*900;
+    starPos[i*3+1] = Math.random()*300;
+    starPos[i*3+2] = (Math.random()-0.5)*900;
+  }
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos,3));
+  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({color:0xffffff, size:1.2}));
+  scene.add(stars);
+
+  // ---------- PERCORSO (curva) ----------
+  const NUM_SEG = 60;
+  const TRACK_LEN = 900;
+  const curvePoints = [];
+  for (let i=0;i<=NUM_SEG;i++){
+    const t = i/NUM_SEG;
+    const x = Math.sin(t*Math.PI*3.2) * 26 + Math.sin(t*Math.PI*7)*6;
+    const y = Math.sin(t*Math.PI*5) * 10 + 16 + Math.sin(t*Math.PI*1.3)*8;
+    const z = -t * TRACK_LEN;
+    curvePoints.push(new THREE.Vector3(x, y, z));
+  }
+  const curve = new THREE.CatmullRomCurve3(curvePoints, false, 'catmullrom', 0.4);
+  curve.arcLengthDivisions = 2000;
+
+  function frameAt(t){
+    t = Math.min(Math.max(t,0),1);
+    const pos = curve.getPointAt(t);
+    const tangent = curve.getTangentAt(t).clone().normalize();
+    let worldUp = new THREE.Vector3(0,1,0);
+    let right = new THREE.Vector3().crossVectors(tangent, worldUp);
+    if (right.lengthSq() < 0.0001) right = new THREE.Vector3(1,0,0);
+    right.normalize();
+    const up = new THREE.Vector3().crossVectors(right, tangent).normalize();
+    return { pos, tangent, right, up };
+  }
+
+  // ---------- BINARI VISIVI ----------
+  const RAIL_SAMPLES = 500;
+  const railGap = 1.8, railDrop = -0.4;
+  const railL = [], railR = [];
+  const tiesGroup = new THREE.Group();
+  for (let i=0;i<=RAIL_SAMPLES;i++){
+    const t = i/RAIL_SAMPLES;
+    const f = frameAt(t);
+    const l = f.pos.clone().add(f.right.clone().multiplyScalar(-railGap)).add(f.up.clone().multiplyScalar(railDrop));
+    const r = f.pos.clone().add(f.right.clone().multiplyScalar(railGap)).add(f.up.clone().multiplyScalar(railDrop));
+    railL.push(l); railR.push(r);
+    if (i % 6 === 0){
+      const tieGeo = new THREE.BoxGeometry(railGap*2+0.4, 0.15, 0.35);
+      const tieMat = new THREE.MeshStandardMaterial({color:0x5a3a2a, roughness:0.9});
+      const tie = new THREE.Mesh(tieGeo, tieMat);
+      tie.position.copy(f.pos).add(f.up.clone().multiplyScalar(railDrop));
+      tie.lookAt(tie.position.clone().add(f.tangent));
+      tiesGroup.add(tie);
+    }
+  }
+  scene.add(tiesGroup);
+
+  const railMat = new THREE.MeshStandardMaterial({color:0xffcc44, metalness:0.8, roughness:0.3, emissive:0x221100});
+  const railCurveL = new THREE.CatmullRomCurve3(railL);
+  const railCurveR = new THREE.CatmullRomCurve3(railR);
+  scene.add(new THREE.Mesh(new THREE.TubeGeometry(railCurveL, 500, 0.18, 8, false), railMat));
+  scene.add(new THREE.Mesh(new THREE.TubeGeometry(railCurveR, 500, 0.18, 8, false), railMat));
+
+  // ---------- OSTACOLI ----------
+  const OFFSET_X_MAX = 6.5, OFFSET_Y_MAX = 4.5;
+  const obstacles = [];
+  let obT = 0.06;
+  while (obT < 0.97){
+    obT += 0.018 + Math.random()*0.02;
+    const ox = (Math.random()*2-1) * OFFSET_X_MAX;
+    const oy = (Math.random()*2-1) * OFFSET_Y_MAX + 1.5;
+    const geo = Math.random() > 0.5
+      ? new THREE.BoxGeometry(2.6, 2.6, 2.6)
+      : new THREE.IcosahedronGeometry(1.7, 0);
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xff3355, emissive:0x550011, roughness:0.4, metalness:0.3
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    const f = frameAt(obT);
+    mesh.position.copy(f.pos)
+      .add(f.right.clone().multiplyScalar(ox))
+      .add(f.up.clone().multiplyScalar(oy));
+    scene.add(mesh);
+    obstacles.push({ t: obT, ox, oy, mesh, passed:false, hit:false });
+  }
+
+  // ---------- STATO GIOCO ----------
+  let playerT = 0.0;
+  let offsetX = 0, offsetY = 2;
+  let velX = 0, velY = 0;
+  let speed = 0.00016;
+  const baseSpeed = 0.00016;
+  let score = 0;
+  let running = false;
+  let gameOver = false;
+
+  const keys = {};
+  window.addEventListener('keydown', e => { keys[e.code] = true; });
+  window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+  let mouseDX = 0, mouseDY = 0;
+  window.addEventListener('mousemove', e => {
+    if (!running) return;
+    mouseDX += e.movementX || 0;
+    mouseDY += e.movementY || 0;
+  });
+
+  const scoreValEl = document.getElementById('scoreVal');
+  const speedValEl = document.getElementById('speedVal');
+  const overlay = document.getElementById('overlay');
+  const startBtn = document.getElementById('startBtn');
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function resetGame(){
+    playerT = 0.0;
+    offsetX = 0; offsetY = 2;
+    velX = 0; velY = 0;
+    speed = baseSpeed;
+    score = 0;
+    gameOver = false;
+    obstacles.forEach(o => { o.passed = false; o.hit = false; o.mesh.material.color.set(0xff3355); o.mesh.visible = true; });
+    scoreValEl.textContent = '0';
+  }
+
+  function showOverlay(kind, title, text, btnLabel){
+    overlay.classList.remove('hidden');
+    overlay.className = kind;
+    overlay.innerHTML = `<h1>${title}</h1><p>${text}</p><button id="restartBtn">${btnLabel}</button>`;
+    document.getElementById('restartBtn').addEventListener('click', () => {
+      overlay.classList.add('hidden');
+      resetGame();
+      running = true;
+    });
+  }
+
+  startBtn.addEventListener('click', () => {
+    overlay.classList.add('hidden');
+    resetGame();
+    running = true;
+  });
+
+  // ---------- LOOP ----------
+  const clock = new THREE.Clock();
+  const ACCEL = 0.9;
+  const FRICTION = 0.9;
+  const MOUSE_SENS = 0.02;
+
+  function animate(){
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.05);
+
+    if (running && !gameOver){
+      // controlli
+      let ax = 0, ay = 0;
+      if (keys['ArrowLeft'])  ax -= ACCEL;
+      if (keys['ArrowRight']) ax += ACCEL;
+      if (keys['ArrowUp'])    ay += ACCEL;
+      if (keys['ArrowDown'])  ay -= ACCEL;
+
+      ax += mouseDX * MOUSE_SENS;
+      ay -= mouseDY * MOUSE_SENS;
+      mouseDX = 0; mouseDY = 0;
+
+      velX = (velX + ax * dt * 8) * FRICTION;
+      velY = (velY + ay * dt * 8) * FRICTION;
+
+      offsetX = clamp(offsetX + velX, -OFFSET_X_MAX, OFFSET_X_MAX);
+      offsetY = clamp(offsetY + velY, -1, OFFSET_Y_MAX*2);
+
+      // avanzamento e difficoltà crescente
+      speed = baseSpeed + playerT * 0.00035;
+      playerT += speed * (dt * 60);
+
+      // camera POV
+      const f = frameAt(playerT);
+      const lookF = frameAt(Math.min(playerT + 0.006, 1));
+      const camPos = f.pos.clone()
+        .add(f.right.clone().multiplyScalar(offsetX))
+        .add(f.up.clone().multiplyScalar(offsetY));
+      const lookPos = lookF.pos.clone()
+        .add(f.right.clone().multiplyScalar(offsetX))
+        .add(f.up.clone().multiplyScalar(offsetY));
+      camera.position.copy(camPos);
+      camera.up.copy(f.up);
+      camera.lookAt(lookPos);
+
+      pointLight.position.copy(camPos).add(f.tangent.clone().multiplyScalar(4));
+
+      // collisioni + punteggio
+      for (const ob of obstacles){
+        if (ob.hit) continue;
+        if (!ob.passed && playerT > ob.t + 0.01){
+          ob.passed = true;
+          score += 10;
+          scoreValEl.textContent = score;
+        }
+        if (Math.abs(ob.t - playerT) < 0.008){
+          const dx = offsetX - ob.ox;
+          const dy = offsetY - ob.oy;
+          const dist = Math.sqrt(dx*dx + dy*dy);
+          if (dist < 2.6){
+            ob.hit = true;
+            ob.mesh.material.color.set(0xffffff);
+            gameOver = true;
+            running = false;
+            showOverlay('lose', '💥 Schianto!', `Hai colpito un ostacolo. Punteggio finale: ${score}`, 'Riprova');
+          }
+        }
+      }
+
+      // fine percorso = vittoria
+      if (playerT >= 0.995 && !gameOver){
+        gameOver = true;
+        running = false;
+        showOverlay('win', '🏁 Corsa Completata!', `Hai schivato tutti gli ostacoli fino alla fine. Punteggio finale: ${score}`, 'Rigioca');
+      }
+
+      speedValEl.textContent = Math.round(speed * 60000);
+    }
+
+    stars.rotation.y += 0.0002;
+    renderer.render(scene, camera);
+  }
+
+  // posizione iniziale camera per la schermata di avvio
+  const f0 = frameAt(0.0);
+  camera.position.copy(f0.pos).add(f0.up.clone().multiplyScalar(2));
+  camera.up.copy(f0.up);
+  camera.lookAt(f0.pos.clone().add(f0.tangent));
+
+  animate();
+})();
+</script>
+</body>
+</html>
